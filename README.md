@@ -1,6 +1,6 @@
 # Daily News
 
-每日新闻 Skill：Agent 获取今日新闻，结合近一个月相关新闻还原事件脉络，分析驱动逻辑、影响路径与后续发展，使用自己的搜索能力核查和写作，再保存报告并完成已授权的邮件投递。Python 工具负责新闻 API、SQLite、文件和 SMTP；配置中只需要新闻和邮箱凭据。
+每日新闻 Skill：Agent 获取今日新闻，结合近一个月相关新闻还原事件脉络，分析驱动逻辑、影响路径与后续发展，使用自己的搜索能力核查和写作，再保存报告并完成已授权的邮件投递。Python 工具负责新闻 API、可配置的 RSS 来源、SQLite、文件和 SMTP；配置中只需要新闻来源和邮箱信息。
 
 ## 结构
 
@@ -26,6 +26,18 @@ requirements.txt              引用 Skill 的依赖清单
 实际 `.env` 和 `.venv/` 留在仓库根目录，均被 Git 忽略。Skill 是完整的可复制目录；迁移到其他 Agent 时，复制 `daily-news/` 并指定配置和数据位置。
 
 收件人使用 `EMAIL_RECIPIENT` 配置，多个邮箱用英文逗号分隔，例如 `EMAIL_RECIPIENT=a@example.com,b@example.com`。发送邮件时该项不能为空。
+
+在 `.env` 中通过 `RSS_URLS` 添加多个 RSS/Atom 来源，支持英文逗号、空格或换行分隔；重复地址只抓取一次。留空时只使用原有新闻接口，此时 `NEWS_API_KEY` 必填；配置 RSS 后可不填 API Key，仅使用 RSS。例如：
+
+```dotenv
+RSS_URLS=https://example.com/feed.xml,https://example.org/atom.xml
+```
+
+RSS 以本次抓取开始时间为截止点，只保留最近24小时内的条目（包含首尾边界），统一换算为 UTC 比较。优先使用条目发布时间 `published`（RSS 的 `pubDate`）；仅当未提供发布时间时才使用 `updated`。时间无法解析、没有时间或晚于截止点的条目会跳过；旧文章即使今天更新，也不会因更新时间进入窗口。日期解析和字段映射依据 [feedparser 日期文档](https://feedparser.readthedocs.io/en/latest/date-parsing/)及[发布时间字段文档](https://feedparser.readthedocs.io/en/latest/reference-entry-published/)。原有每日新闻接口仍校验返回日期必须与当天一致，它不提供逐条新闻的时间戳，因此不能逐条实施24小时过滤。
+
+RSS 的标题、正文或摘要纯文本、时间和原文链接会追加到接口新闻中，统一作为 `fetch` / `context` 的 `news` 和 `news_metadata.items`，一同入库供今日分析及后续历史查询使用。RSS 间相同原文链接只合并一次；`news_metadata.rss` 保留窗口、各来源收录/跳过数量、条目详情和 `status`（`ok` / `failed`）。各来源独立处理：API 请求失败或日期不符，以及单个 RSS 请求失败或格式无效时，只跳过该来源，继续获取其他来源。`news_metadata.source_errors` 汇总失败来源和原因，日志也会告警；错误文本不包含原始异常中的地址或 Token。来源没有窗口内条目是正常结果；只有最终没有任何可用新闻时才报错，不覆盖已存新闻。
+
+`fetch` 默认复用当天缓存，修改 `RSS_URLS` 或需重试此前失败的来源时，用 `fetch --refresh` 重新抓取合并；已成功或待确认投递的日期仍禁止刷新。`HTTP_RETRIES` 和 `HTTP_TIMEOUT` 同时用于接口和 RSS 请求。
 
 
 数据库使用 `reports` 保存新闻、报告及核查来源，`deliveries` 保存投递状态，`imports` 记录历史导入。历史导入和补写报告默认不重发；旧任务的投递状态无法追溯时，不会补造成功记录。
@@ -103,7 +115,7 @@ chmod 600 .env
 
 JSON 输出在当前终端编码无法表示部分字符时使用 ASCII 转义，`json.loads` 可完整还原中文和 emoji；UTF-8 终端仍直接显示原文。`show` 的纯文本输出将无法编码的字符显示为反斜杠转义。详见 [Python JSON 编码说明](https://docs.python.org/3/library/json.html#json.dump)。
 
-Linux 的 `.env` 应仅供运行账户读写（`chmod 600`）；Windows 使用 [文件 ACL](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls) 限制访问，`chmod` 无法替代 Windows ACL。配置中的 `HTTP_TIMEOUT`（秒）同时用于新闻 HTTP 请求和 SMTP 连接。
+Linux 的 `.env` 应仅供运行账户读写（`chmod 600`）；Windows 使用 [文件 ACL](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls) 限制访问，`chmod` 无法替代 Windows ACL。配置中的 `HTTP_TIMEOUT`（秒）同时用于新闻 API / RSS HTTP 请求和 SMTP 连接。
 
 ## 投递与定时运行
 
